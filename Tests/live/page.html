@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>Test desk</title>
+<style>body{font:16px system-ui;margin:0;display:flex;height:100vh}nav{width:200px;background:#eee;padding:12px}nav div{padding:10px;cursor:pointer}main{padding:20px;flex:1}label{display:block;margin:10px 0}</style>
+<nav aria-label="Chats"><b>Chats</b><div role=button onclick="pick('John')">John</div><div role=button onclick="pick('Mateo')">Mateo</div><div role=button onclick="pick('Priya')">Priya</div></nav>
+<main><h2 id=who>No chat open</h2><div id=log></div><form onsubmit="send(event)"><input id=msg placeholder="Message"><button>Send</button></form>
+<h2>Order</h2><label>Name <input id=name></label><label>Size <select id=size><option>Small<option>Medium<option>Large</select></label><label><input type=checkbox id=gift> Gift wrap</label><button onclick="order()">Place test order</button><p id=out></p></main>
+<script>let chat='';const post=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});
+function pick(n){chat=n;who.textContent='Chat with '+n}function send(e){e.preventDefault();if(!chat){log.textContent='Pick a chat first';return}log.innerHTML+='<p>You: '+msg.value+'</p>';post({chat,msg:msg.value});msg.value=''}
+function order(){const v=i=>document.getElementById(i);post({order:v('name').value,size:v('size').value,gift:v('gift').checked});v('out').textContent='Order saved for '+v('name').value}</script>

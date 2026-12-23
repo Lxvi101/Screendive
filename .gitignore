@@ -1,0 +1,9 @@
+.build/
+dist/
+*.log
+.DS_Store
+__pycache__/
+*.key
+.env*
+bench/data/
+bench/*.jsonl
