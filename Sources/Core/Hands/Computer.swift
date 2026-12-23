@@ -37,8 +37,12 @@ public struct Step: Sendable, Equatable {
 public struct Screen: Sendable {
     public var text: String
     public var jpeg: Data?
-    public var controls: Int
-    public var words: [String]
+    public var controls = 0
+    /// The app, and the web page's host if there is one. Notes are kept under these names.
+    public var app = ""
+    public var site: String?
+    /// Whether everything was listed, not only the changes.
+    public var full = true
 }
 
 /// Sees and operates apps in the background. The user's own pointer and front window stay untouched
@@ -50,6 +54,9 @@ public final class Computer: @unchecked Sendable {
         var snap: ScreenSnapshot?
         var ids: [String: Int] = [:]
         var byID: [Int: ScreenItem] = [:]
+        /// Controls further down the page, from reading all of it.
+        var beyond: [Int: ScreenItem] = [:]
+        lazy var menus: String? = MenuMap.read(ax)
         var window: String?
         var shotOrigin: CGPoint?
         var shotScale: CGFloat = 1
@@ -246,10 +253,33 @@ public final class Computer: @unchecked Sendable {
         }
     }
 
+    /// Where the text doesn't say what sets parts of a grid apart, their colour does.
+    private func colour(_ s: Session, _ snap: inout ScreenSnapshot) {
+        let grids = Dictionary(grouping: snap.items.indices.filter { snap.items[$0].grid != nil }, by: { snap.items[$0].grid! })
+        // Only for real grids of alike things. The keys of a calculator all have names of their own.
+        let plain = grids.values.filter { g in
+            guard g.count >= 20, g.allSatisfy({ snap.items[$0].marks.isEmpty }) else { return false }
+            let names = g.prefix(10).compactMap { cell(snap.items[$0], snap)?.name }, (head, tail) = GridText.shared(names)
+            return names.allSatisfy(\.isEmpty) || head.count + tail.count >= 3 || names.allSatisfy { Int($0) != nil }
+        }
+        guard !plain.isEmpty, let id = snap.windowID, let w = snap.frame, CGPreflightScreenCaptureAccess(),
+              let shot = try? capturer.capture(windowID: id, frame: w, maxDimension: 2400, quality: 0.3, patience: 0.8), let px = Pixels(shot.image) else { return }
+        for g in plain {
+            let names = g.map { i -> String? in
+                guard let f = snap.items[i].frame else { return nil }
+                return px.colour(CGRect(x: (f.minX - w.minX) * shot.scale, y: (f.minY - w.minY) * shot.scale, width: f.width * shot.scale, height: f.height * shot.scale))
+            }
+            let kinds = Set(names.compactMap { $0 })
+            guard (2...7).contains(kinds.count) else { continue }
+            for (i, n) in zip(g, names) { if let n { snap.items[i].marks = [n] } }
+        }
+    }
+
     private func adopt(_ s: Session, _ snap: ScreenSnapshot) -> (ScreenSnapshot, old: ScreenSnapshot?) {
         let old = s.snap?.windowID == snap.windowID ? s.snap : nil
         if old == nil { s.ids = [:] }
         var out = snap
+        colour(s, &out)
         var ids: [String: Int] = [:]
         s.byID = [:]
         for i in out.items.indices where out.items[i].numbered {
@@ -264,62 +294,127 @@ public final class Computer: @unchecked Sendable {
         return (out, old)
     }
 
-    private func line(_ i: ScreenItem) -> String {
-        String(repeating: " ", count: min(i.depth, 12)) + (i.numbered ? "[\(i.id)] " : "") + i.text
+    static let pictureSize: CGFloat = 1200
+    /// Picture pixels per point when the whole window is shown.
+    private func scale(_ w: CGRect) -> CGFloat { min(1, Self.pictureSize / max(w.width, w.height, 1)) }
+
+    private func line(_ i: ScreenItem, _ snap: ScreenSnapshot) -> String {
+        var s = String(repeating: " ", count: min(i.depth, 6)) + (i.numbered ? "[\(i.id)] " : "") + i.shown
+        if let p = i.spot, let w = snap.frame { s += " @\(Int(p.x * w.width * scale(w))),\(Int(p.y * w.height * scale(w)))" }
+        return s
     }
 
-    private func describe(_ s: Session, _ snap: ScreenSnapshot, old: ScreenSnapshot?) -> String {
+    private func cell(_ i: ScreenItem, _ snap: ScreenSnapshot) -> GridText.Cell? {
+        guard let p = i.spot, let w = snap.frame else { return nil }
+        // The name is what's in quotes. Anything after it, such as "= on" or "[selected]", stays with the entry.
+        let parts = i.text.components(separatedBy: "\"")
+        let name = parts.count > 2 ? parts[1] : "", rest = parts.count > 2 ? parts[2...].joined(separator: "\"") : ""
+        return .init(id: i.id, name: name, extra: rest.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: ""), marks: i.marks,
+                     x: Int(p.x * w.width * scale(w)), y: Int(p.y * w.height * scale(w)))
+    }
+
+    /// Says which part of the window the next lines belong to. In a browser that keeps its own controls apart from the page.
+    private func heading(_ pane: String, _ s: Session, _ snap: ScreenSnapshot) -> String {
+        if pane.hasPrefix("web page") { return "— " + pane + (pane == "web page" ? snap.site.map { " \"\($0.title)\" at \($0.url)" } ?? "" : "") + " —" }
+        if snap.site != nil { return "— \(s.name)'s own controls\(pane.isEmpty ? "" : ", " + pane) —" }
+        return "— \(pane.isEmpty ? "window" : pane) —"
+    }
+
+    private func listing(_ items: [ScreenItem], marks: [String]? = nil, _ s: Session, _ snap: ScreenSnapshot) -> [String] {
+        var out: [String] = [], pane: String?, drawn = Set<Int>()
+        for (n, i) in items.enumerated() {
+            if let g = i.grid, marks == nil {
+                if drawn.contains(g) { continue }
+                if let rows = GridText.lines(items.filter { $0.grid == g }.compactMap { cell($0, snap) }) {
+                    drawn.insert(g)
+                    if i.pane != pane { out.append(heading(i.pane, s, snap)); pane = i.pane }
+                    out += rows
+                    continue
+                }
+            }
+            if i.pane != pane {
+                if pane != nil || !i.pane.isEmpty || snap.site != nil { out.append(heading(i.pane, s, snap)) }
+                pane = i.pane
+            }
+            out.append((marks.map { $0[n] } ?? "") + line(i, snap))
+        }
+        return out
+    }
+
+    private func describe(_ s: Session, _ snap: ScreenSnapshot, old: ScreenSnapshot?) -> (text: String, full: Bool) {
         var head = "App: \(s.name)"
         if let t = snap.title, !t.isEmpty { head += " · window \"\(t)\"" } else if snap.windowID == nil { head += " · no open window (menus still work)" }
         let others = windows(s).compactMap { AX.string(AX.attribute($0, kAXTitleAttribute)) }.filter { $0 != snap.title && !$0.isEmpty }
         if !others.isEmpty { head += "\nOther windows: " + others.prefix(6).map { "\"\($0)\"" }.joined(separator: ", ") }
+        if let w = snap.frame, snap.items.contains(where: { $0.spot != nil }) {
+            head += "\n@x,y is where something is. The window is \(Int(w.width * scale(w))) wide and \(Int(w.height * scale(w))) high. Words in {braces} and after a grid entry's number set some of them apart."
+        }
         var foot = ""
-        if snap.hidden > 0 { foot += "\n(\(snap.hidden) more items are scrolled out of view)" }
+        if snap.hidden > 0 { foot += "\n(\(snap.hidden) more items are scrolled out of view. look with whole reads them all without scrolling)" }
         if snap.truncated { foot += "\n(long page, only the first part is listed)" }
         if let t = snap.selectedText { foot += "\nSelected text: \"\(t)\"" }
 
-        if let old {
-            let before = Dictionary(old.items.map { ($0.key, $0.text) }, uniquingKeysWith: { a, _ in a })
+        // A different page is a new screen, not a change to the old one.
+        if let old, old.site?.url == snap.site?.url {
+            let before = Dictionary(old.items.map { ($0.key, $0.shown) }, uniquingKeysWith: { a, _ in a })
             let now = Set(snap.items.map(\.key))
-            var changes = snap.items.compactMap { i -> String? in
-                guard let b = before[i.key] else { return "+ " + line(i) }
-                return b == i.text ? nil : "~ " + line(i)
-            }
+            let changed = snap.items.filter { before[$0.key] != $0.shown }
             let gone = old.items.filter { !now.contains($0.key) }
-            if !gone.isEmpty { changes.append("- gone: " + gone.prefix(12).map { $0.numbered ? "[\($0.id)] \($0.text)" : $0.text }.joined(separator: "; ") + (gone.count > 12 ? "; and \(gone.count - 12) more" : "")) }
-            if changes.isEmpty {
+            if changed.isEmpty, gone.isEmpty {
                 // The same result as before still is the result, so show it.
-                let texts = snap.items.filter { !$0.numbered || $0.text.contains(" = ") }.prefix(40).map(line)
-                return head + "\nNothing looks different from before." + (texts.isEmpty ? "" : " Text on screen now:\n" + texts.joined(separator: "\n")) + foot
+                let texts = snap.items.filter { !$0.numbered || $0.text.contains(" = ") }.prefix(40).map { line($0, snap) }
+                return (head + "\nNothing looks different from before." + (texts.isEmpty ? "" : " Text on screen now:\n" + texts.joined(separator: "\n")) + foot, false)
             }
-            if changes.count < max(14, snap.items.count / 2) {
-                return head + "\nWhat changed (everything else and all other numbers are the same):\n" + changes.joined(separator: "\n") + foot
+            if changed.count + gone.count < max(14, snap.items.count / 2) {
+                var lines = listing(changed, marks: changed.map { before[$0.key] == nil ? "+ " : "~ " }, s, snap)
+                if !gone.isEmpty { lines.append("- gone: " + gone.prefix(12).map { $0.numbered ? "[\($0.id)] \($0.text)" : $0.text }.joined(separator: "; ") + (gone.count > 12 ? "; and \(gone.count - 12) more" : "")) }
+                return (head + "\nWhat changed (everything else and all other numbers are the same):\n" + lines.joined(separator: "\n") + foot, false)
             }
         }
-        return head + "\n" + snap.items.map(line).joined(separator: "\n") + foot
+        return (head + "\n" + listing(snap.items, s, snap).joined(separator: "\n") + foot, true)
     }
 
-    private func shoot(_ s: Session, _ snap: ScreenSnapshot, size: CGFloat) -> Data? {
-        guard let id = snap.windowID, let frame = snap.frame, let shot = try? capturer.capture(windowID: id, frame: frame, maxDimension: size, quality: 0.6) else {
+    private func shoot(_ s: Session, _ snap: ScreenSnapshot, area: CGRect? = nil) -> Data? {
+        guard let id = snap.windowID, let frame = snap.frame,
+              let shot = try? capturer.capture(windowID: id, frame: frame, area: area, maxDimension: Self.pictureSize, quality: area == nil ? 0.6 : 0.7) else {
             s.shotOrigin = nil
             return nil
         }
-        s.shotOrigin = frame.origin
-        s.shotScale = shot.scale
+        s.shotOrigin = (area ?? frame).origin
+        s.shotScale = area.map { CGFloat(shot.pixelWidth) / $0.width } ?? shot.scale
         return shot.jpeg
     }
 
-    /// What's on screen now. `fresh` lists everything again instead of only the changes.
-    public func look(app name: String? = nil, window: String? = nil, image: Bool, fresh: Bool) throws -> Screen {
+    private func screen(_ s: Session, _ snap: ScreenSnapshot, _ text: String, jpeg: Data?, full: Bool) -> Screen {
+        Screen(text: text, jpeg: jpeg, controls: snap.controls, app: s.name, site: snap.site?.host, full: full)
+    }
+
+    public struct Looking: Sendable {
+        public var app: String?, window: String?
+        public var picture = false
+        /// List everything again instead of only the changes.
+        public var fresh = false
+        /// A part of the window to enlarge, in picture pixels: x, y, width, height.
+        public var area: [Double]?
+        /// Read everything on the page, also what's scrolled out of view.
+        public var whole = false
+        public var find: String?
+        public init(app: String? = nil, window: String? = nil, picture: Bool = false, fresh: Bool = false, area: [Double]? = nil, whole: Bool = false, find: String? = nil) {
+            self.app = app; self.window = window; self.picture = picture; self.fresh = fresh; self.area = area; self.whole = whole; self.find = find
+        }
+    }
+
+    /// What's on screen now.
+    public func look(_ o: Looking = Looking()) throws -> Screen {
         guard AXIsProcessTrusted() else { throw ToolError("Screendive needs Accessibility access in System Settings.") }
-        if let name {
+        if let name = o.app {
             guard let app = running(name) else { throw ToolError("\(name) isn't running. Use the open step first.") }
-            current = try session(app)
-            current?.window = nil
+            let s = try session(app)
+            if s !== current { current = s; s.window = nil }
         }
         if current == nil || current?.app.isTerminated == true { try follow() }
         guard let s = current else { throw ToolError("No app is open.") }
-        if let window { s.window = window }
+        if let window = o.window { s.window = window }
         // A page that has just been asked for its accessibility tree needs a moment to build it.
         var snap = read(s)
         if s.snap == nil, AppTraits.isChromium(s.app) {
@@ -327,16 +422,67 @@ public final class Computer: @unchecked Sendable {
             while snap.controls < 15, Date() < limit { usleep(120_000); snap = read(s) }
         }
         let (now, old) = adopt(s, snap)
-        let jpeg = image ? shoot(s, now, size: 1200) : nil
-        var text = describe(s, now, old: fresh ? nil : old)
-        if jpeg != nil { text += "\nThe attached picture shows this window. x and y are its pixels." }
-        else if image { text += "\n(No picture available for this window.)" }
-        let words = now.items.filter { $0.text.count < 60 }.map(\.text)
-        return Screen(text: text, jpeg: jpeg, controls: now.controls, words: words)
+        if o.whole || o.find != nil { return screen(s, now, wholePage(s, find: o.find), jpeg: nil, full: false) }
+        if let a = o.area, a.count == 4, let w = now.frame { return closeUp(s, now, a, w) }
+        let (text, full) = describe(s, now, old: o.fresh ? nil : old)
+        let jpeg = o.picture ? shoot(s, now) : nil
+        return screen(s, now, text + (jpeg != nil ? Self.pictured : o.picture ? "\n(No picture available for this window.)" : ""), jpeg: jpeg, full: full)
+    }
+
+    private static let pictured = "\nThe attached picture shows this window. x and y are its pixels. Too small to read? look with area enlarges a part."
+
+    /// Everything on the page in one go, so nobody has to scroll through it.
+    private func wholePage(_ s: Session, find: String?) -> String {
+        var snap = ScreenReader.read(app: s.ax, window: chooseWindow(s), whole: true)
+        s.beyond = [:]
+        for i in snap.items.indices where snap.items[i].numbered {
+            let id = s.ids[snap.items[i].key] ?? { defer { nextID += 1 }; return nextID }()
+            s.ids[snap.items[i].key] = id
+            snap.items[i].id = id
+            s.beyond[id] = snap.items[i]
+        }
+        var items = snap.items
+        // In a browser, the page is what counts.
+        if snap.site != nil { items = items.filter { $0.pane.hasPrefix("web page") } }
+        var note = "The whole page, including what's scrolled out of view. Its numbers can be clicked without scrolling."
+        if let find, !find.isEmpty {
+            let words = find.lowercased().components(separatedBy: CharacterSet(charactersIn: "|,")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            var keep = Set<Int>()
+            for (n, i) in items.enumerated() where words.contains(where: i.shown.lowercased().contains) { keep.formUnion(max(0, n - 3)...min(items.count - 1, n + 4)) }
+            note = keep.isEmpty ? "“\(find)” isn't anywhere on this page." : "The places on this page that mention “\(find)”:"
+            items = keep.sorted().map { items[$0] }
+        }
+        let text = "App: \(s.name)\n" + note + "\n" + listing(items, s, snap).joined(separator: "\n")
+        return text.count > 30_000 ? String(text.prefix(30_000)) + "\n(cut here. Use find to look for the rest)" : text
+    }
+
+    private func closeUp(_ s: Session, _ snap: ScreenSnapshot, _ a: [Double], _ w: CGRect) -> Screen {
+        let k = Double(scale(w))
+        let area = CGRect(x: w.minX + a[0] / k, y: w.minY + a[1] / k, width: max(60, a[2] / k), height: max(60, a[3] / k)).intersection(w)
+        guard !area.isNull, area.width > 20, let jpeg = shoot(s, snap, area: area) else {
+            return screen(s, snap, "That part couldn't be pictured. area is [x, y, width, height] in pixels of the whole window's picture.", jpeg: nil, full: false)
+        }
+        let inside = snap.items.filter { i in i.numbered && i.frame.map { area.contains(CGPoint(x: $0.midX, y: $0.midY)) } == true }.prefix(260)
+        let list = inside.map { "[\($0.id)] \($0.shown) at \(Int(($0.frame!.midX - area.minX) * s.shotScale)),\(Int(($0.frame!.midY - area.minY) * s.shotScale))" }
+        return screen(s, snap, "App: \(s.name)\nThe attached picture is a close-up. x and y in a click now count in this picture. The controls in it, with their place in this picture:\n" + list.joined(separator: "\n"), jpeg: jpeg, full: false)
     }
 
     /// Wakes the front app's accessibility tree while the user is still talking.
-    public func glance() { try? follow(); if let s = current, s.snap == nil { _ = read(s) } }
+    public func glance() {
+        try? follow()
+        if let s = current, s.snap == nil { _ = read(s); _ = s.menus }
+    }
+
+    /// The commands of the app in use, from its menu bar.
+    public func menus() -> String? { current?.menus }
+
+    /// What macOS knows about the user's setup.
+    public static func defaults() -> String {
+        func app(_ link: String) -> String? {
+            URL(string: link).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }?.deletingPathExtension().lastPathComponent
+        }
+        return [("browser", app("https://example.com")), ("mail app", app("mailto:a@example.com"))].compactMap { k, v in v.map { "\(k): \($0)" } }.joined(separator: ", ")
+    }
 
     /// Everything open right now, in one line each.
     public func surroundings() -> String {
@@ -349,6 +495,7 @@ public final class Computer: @unchecked Sendable {
 
     private func item(_ id: Int) throws -> (Session, ScreenItem) {
         if let s = current, let i = s.byID[id] { return (s, i) }
+        if let s = current, let i = s.beyond[id] { return (s, i) }
         for s in sessions.values { if let i = s.byID[id], !s.app.isTerminated { current = s; return (s, i) } }
         throw ToolError("There is no [\(id)] on screen now.")
     }
@@ -434,7 +581,8 @@ public final class Computer: @unchecked Sendable {
             return "\(step.count > 1 ? "Double-clicked" : button == .right ? "Right-clicked" : "Clicked") \(short(i))."
 
         case "type":
-            guard let text = step.text, !text.isEmpty else { throw ToolError("type needs text.") }
+            // Line breaks are shown to the model as ⏎, and it sometimes types them back that way.
+            guard let text = step.text?.replacingOccurrences(of: "⏎", with: "\n"), !text.isEmpty else { throw ToolError("type needs text.") }
             var field: AXUIElement?
             if let id = step.id {
                 let i: ScreenItem
@@ -554,11 +702,11 @@ public final class Computer: @unchecked Sendable {
     }
 
     /// The state after a batch of steps.
-    public func result(image: Bool) throws -> Screen {
+    public func result(picture: Bool, fresh: Bool) throws -> Screen {
         guard let s = current else { throw ToolError("No app is open.") }
         let (now, old) = adopt(s, settle(s, limit: 1.2))
-        let jpeg = image ? shoot(s, now, size: 1200) : nil
-        return Screen(text: describe(s, now, old: old) + (jpeg == nil ? "" : "\nThe attached picture shows this window. x and y are its pixels."),
-                    jpeg: jpeg, controls: now.controls, words: [])
+        let (text, full) = describe(s, now, old: fresh ? nil : old)
+        let jpeg = picture ? shoot(s, now) : nil
+        return screen(s, now, text + (jpeg == nil ? "" : Self.pictured), jpeg: jpeg, full: full)
     }
 }

@@ -11,7 +11,7 @@ enum AX {
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         kAXValueAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXHelpAttribute,
-        kAXPlaceholderValueAttribute, kAXSelectedAttribute, kAXExpandedAttribute,
+        kAXPlaceholderValueAttribute, kAXSelectedAttribute, kAXExpandedAttribute, "AXDOMClassList",
     ]
 
     /// Fetches many attributes in one IPC round trip. Missing attributes come back as nil.

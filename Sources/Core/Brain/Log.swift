@@ -5,11 +5,19 @@ public final class Log: @unchecked Sendable {
     public static let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Screendive/session.jsonl")
     private let queue = DispatchQueue(label: "screendive.log")
     private let echo: Bool
+    /// The session being recorded gets everything the log gets, and more.
+    public var recorder: Recorder? { get { lock.withLock { recording } } set { lock.withLock { recording = newValue } } }
+    private var recording: Recorder?
+    private let lock = NSLock()
     public init(echo: Bool = false) {
         self.echo = echo
         try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
+    /// Long things, such as everything the agent read. Only kept with a recorded session.
+    public func detail(_ event: String, _ fields: [String: Any], picture: Data? = nil) { recorder?.write(event, fields, picture: picture) }
+
     public func write(_ event: String, _ fields: [String: Any] = [:]) {
+        recorder?.write(event, fields)
         var o = fields
         o["event"] = event
         o["at"] = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds])

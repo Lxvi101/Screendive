@@ -186,8 +186,10 @@ enum Input {
             default: throw InputError.unknownKey(mod)
             }
         }
-        guard let (code, needsShift) = keyCode(for: keyName) else { throw InputError.unknownKey(keyName) }
-        if needsShift { flags.insert(.maskShift) }
+        guard let key = keyCode(for: keyName) else { throw InputError.unknownKey(keyName) }
+        let code = key.code
+        if key.shift { flags.insert(.maskShift) }
+        if key.option { flags.insert(.maskAlternate) }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
         else { throw InputError.eventCreation }
@@ -199,7 +201,7 @@ enum Input {
         post(up, target)
     }
 
-    static func keyCode(for name: String) -> (CGKeyCode, Bool)? {
+    static func keyCode(for name: String) -> (code: CGKeyCode, shift: Bool, option: Bool)? {
         let lower = name.lowercased()
         let named: [String: Int] = [
             "return": kVK_Return, "enter": kVK_Return, "kp_enter": kVK_ANSI_KeypadEnter, "tab": kVK_Tab,
@@ -215,33 +217,14 @@ enum Input {
             "kp_8": kVK_ANSI_Keypad8, "kp_9": kVK_ANSI_Keypad9, "kp_add": kVK_ANSI_KeypadPlus,
             "kp_subtract": kVK_ANSI_KeypadMinus, "kp_multiply": kVK_ANSI_KeypadMultiply,
             "kp_divide": kVK_ANSI_KeypadDivide, "kp_decimal": kVK_ANSI_KeypadDecimal, "kp_equal": kVK_ANSI_KeypadEquals,
-            "minus": kVK_ANSI_Minus, "equal": kVK_ANSI_Equal, "plus": kVK_ANSI_Equal, "comma": kVK_ANSI_Comma,
-            "period": kVK_ANSI_Period, "slash": kVK_ANSI_Slash, "semicolon": kVK_ANSI_Semicolon,
-            "apostrophe": kVK_ANSI_Quote, "grave": kVK_ANSI_Grave, "backslash": kVK_ANSI_Backslash,
-            "bracketleft": kVK_ANSI_LeftBracket, "bracketright": kVK_ANSI_RightBracket,
         ]
-        if let code = named[lower.replacingOccurrences(of: " ", with: "")] {
-            return (CGKeyCode(code), lower == "plus")
-        }
-        guard name.count == 1, let ch = name.first else { return nil }
-        let letters: [Character: Int] = [
-            "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
-            "g": kVK_ANSI_G, "h": kVK_ANSI_H, "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L,
-            "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P, "q": kVK_ANSI_Q, "r": kVK_ANSI_R,
-            "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
-            "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
-            "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
-            "-": kVK_ANSI_Minus, "=": kVK_ANSI_Equal, "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket,
-            ";": kVK_ANSI_Semicolon, "'": kVK_ANSI_Quote, ",": kVK_ANSI_Comma, ".": kVK_ANSI_Period,
-            "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash, "`": kVK_ANSI_Grave,
-        ]
-        let shifted: [Character: Character] = [
-            "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
-            "_": "-", "+": "=", "{": "[", "}": "]", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "|": "\\",
-            "~": "`",
-        ]
-        if let code = letters[Character(ch.lowercased())] { return (CGKeyCode(code), ch.isUppercase) }
-        if let base = shifted[ch], let code = letters[base] { return (CGKeyCode(code), true) }
+        if let code = named[lower.replacingOccurrences(of: " ", with: "")] { return (CGKeyCode(code), false, false) }
+        let words = ["minus": "-", "equal": "=", "plus": "+", "comma": ",", "period": ".", "slash": "/", "semicolon": ";", "apostrophe": "'",
+                     "grave": "`", "backslash": "\\", "bracketleft": "[", "bracketright": "]"]
+        let text = words[lower] ?? name
+        guard text.count == 1, let c = text.first else { return nil }
+        // Shift comes from the chord, except for capitals and characters that need it on this layout.
+        if let k = KeyLayout.shared.key(c.isLetter ? Character(c.lowercased()) : c) { return (k.code, k.shift || c.isUppercase, k.option) }
         return nil
     }
 }

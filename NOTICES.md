@@ -4,6 +4,8 @@
 - **FluidAudio 0.18.8** (github.com/FluidInference/FluidAudio). Apache 2.0. Speech recognition and voice detection, in `Vendor/FluidAudio` with its license files. Changed here: the command line tool, tests, examples and documentation are left out, and the package manifest is reduced to match.
 - **Cohere Transcribe 2.0 Nano** (CohereLabs). Apache 2.0. Core ML conversion by FluidInference, downloaded on first launch.
 - **Silero VAD**. MIT.
+- **Smart Turn v3.2** (github.com/pipecat-ai/smart-turn). BSD 2-Clause, Copyright (c) 2024-2025, Daily. Core ML conversion by aufklarer (Hugging Face), downloaded on first launch.
+- The weights in `Turn.swift` were fitted on the LiveKit EoT Benchmark (huggingface.co/datasets/livekit/eot-bench-data, CC BY 4.0). The data itself is not included.
 
 ## MIT License (Wink)
 

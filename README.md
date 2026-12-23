@@ -14,13 +14,20 @@ Screendive listens, reads the window you're in, and clicks, types and uses menus
 There is no list of commands and no code for particular apps. A language model decides every step from what's on screen, so it works in apps it has never seen.
 
 - **Works in the background.** Your pointer and your front window stay yours. A second cursor shows where it's working.
+- **Lets you finish.** It hears from your tone and your words whether you're done or just thinking. If it starts too early and you go on, it takes the request back.
 - **Steer it while it works.** Say "stop" and it stops. Say "no, the other one" and it changes course. Talk to someone else in the room and it carries on.
 - **Understands from context.** Speech recognition gets names wrong. Screendive compares what it heard with the names on your screen, so "right thanks to Cara" becomes a thank-you message to Kara.
+- **Takes on longer jobs.** Ask for the best seats across six showings and it makes a plan, checks every page, notes what it finds and compares.
+- **Learns your apps.** After something tricky it writes down how that app or site works. The next time it goes straight there.
 - **Speech stays on your Mac.** Recognition runs on the Neural Engine, in English, German and [12 other languages](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano).
 
 ## Before you install
 
 **The text of the window it's using goes to [Fireworks](https://fireworks.ai).** So do your words as text, the names of your open and installed apps, and a picture of the window when the model asks for one. If a window shows something private, that is sent too. Audio never leaves the Mac.
+
+**It keeps notes.** They describe how apps and sites work and what you prefer, as text files on your Mac. The model is told to leave out private content, but check them now and then. Notes about the app in use are sent along with its window.
+
+**It can record sessions.** This is off until you turn it on. A recording shows everything on your screen and holds everything you say. It stays on your Mac.
 
 **It acts without asking first.** If you tell it to send or delete something, it does. It's told never to enter payment details or confirm a purchase, and it refuses to type into password fields. Language models make mistakes, so keep an eye on anything that matters.
 
@@ -29,7 +36,7 @@ You need:
 - a Mac with Apple silicon and macOS 15 or later
 - Xcode 26 to build it
 - a [Fireworks API key](https://app.fireworks.ai/settings/users/api-keys), which is billed by Fireworks
-- about 460 MB for the speech model
+- about 480 MB for the speech models
 
 ## Install
 
@@ -67,9 +74,24 @@ Setup lists what's missing. Click through it once:
 | Just talk | No wake word while it's listening |
 | "Stop" | Ends the current task |
 | Point at the capsule, then × | Ends the session |
-| Menu bar icon | Language, setup, log |
+| Menu bar icon | Sessions, notes, language, setup, log |
 
-Your conversation is remembered until you stop, so "now divide that by six" works.
+Your conversation is remembered until you stop, so "now divide that by six" works. A pause in the middle of a sentence is fine, it waits for the rest.
+
+### Sessions
+
+Turn on **Record Sessions** in the menu to keep the voice, a film of the screen and a log of every decision and step. **Sessions** plays them back side by side. Mark a moment as too soon, misheard or wrong, and use it to [improve how it listens](docs/sessions.md).
+
+### Notes
+
+**Notes** in the menu opens a folder with one file per app, one per website and one about you. Change them, delete them or write your own:
+
+```markdown
+# Figma
+
+- The export button is at the bottom of the right side, below the layer settings
+- cmd+backslash hides the interface, press it again to get it back
+```
 
 ## How it works
 
@@ -92,12 +114,15 @@ Measured in December 2026 on an M1 Pro, about 180 ms from Fireworks.
 
 | | |
 |---|---|
-| End of speech to first click | 0.4–0.5 s, about 1.1 s if it opens the app first |
-| End of speech to checked answer, `144 ÷ 6` in Calculator | 1.2–2.5 s |
+| End of speech to first click | 0.4–1.0 s, usually about 0.65 s, longer if it opens an app first |
+| End of speech to checked answer, such as `144 ÷ 6` in Calculator | 1.0–2.0 s |
+| Turns cut off by a pause, 80 unseen conversations | 5 |
+| Best pair of seats across six seat plans | about 20–40 s |
+| Unusual app without labels, first and second visit | 12–22 s, then 2–3 s |
 | Word errors, clean English / German speech | 3.6% / 3.7% |
 | Word errors, difficult English recordings | 15.4% |
 
-The first two come from a computer voice played through the real listening code, six requests in Calculator. The speech scores come from 60 recordings per set. [bench](bench) has the details.
+The seat plans and the unusual app are pages made for testing. The first two come from a computer voice played through the real listening code, six requests in Calculator, twice. The speech scores come from 60 recordings per set. [bench](bench) has the details.
 
 ## Limits
 
@@ -112,7 +137,7 @@ The first two come from a computer voice played through the real listening code,
 swift build -c release
 swift test                                # parser and key tests
 python3 Tests/live/run.py                 # real tasks in real apps
-python3 Tests/live/run.py chat rename     # some of them
+python3 Tests/live/run.py seats odd odd   # some of them, the second time it knows the app
 ```
 
 The live tests open Calculator, TextEdit, Finder, Safari, Dictionary and System Settings, use your Fireworks key, and check the result from outside: a file on disk, a request to a local page, the app's display. Each test can only see and touch its own app.
@@ -127,9 +152,18 @@ SCREENDIVE_ONLY=Calculator SCREENDIVE_START=Calculator \
 | Variable | |
 |---|---|
 | `SCREENDIVE_MODEL` | Another Fireworks model. It needs tool calling, and vision for pictures |
-| `SCREENDIVE_EFFORT` | Reasoning effort, `none` by default |
+| `SCREENDIVE_EFFORT` | Reasoning effort, `low` by default. Plans and trouble get `high` |
 | `SCREENDIVE_ONLY` | Apps it may use, separated by commas. For `run` and `hear` |
+| `SCREENDIVE_NOTES` | Another folder for the notes |
 | `SCREENDIVE_START` | App to start in instead of the front one |
+| `SCREENDIVE_SESSIONS` | Another folder for sessions. `hear` records only if this is set |
+
+Look at a recorded session, or run all recorded voices through the listening code you just changed:
+
+```sh
+.build/release/Screendive review
+.build/release/Screendive replay
+```
 
 If something goes wrong, choose **Log** in the menu. It records what was heard and every step, and stays on your Mac. It can contain private text, so read it before attaching it to an issue.
 

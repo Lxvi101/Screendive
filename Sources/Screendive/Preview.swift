@@ -43,6 +43,18 @@ import SwiftUI
             save(SetupView(needs: n, live: false) {}.background(Color(nsColor: .windowBackgroundColor)), folder.appendingPathComponent(ready ? "setup-ready.png" : "setup.png"))
         }
     }
+    /// The session player, with the sessions in the folder it is pointed to.
+    static func sessions(to url: URL, dark: Bool, _ script: String) async {
+        let s = SessionsWindow(), w = NSWindow(contentRect: .init(x: -4000, y: 0, width: 1240, height: 760), styleMask: .borderless, backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        w.contentView = s.make()
+        w.backgroundColor = .windowBackgroundColor
+        w.orderFrontRegardless()
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        if !script.isEmpty { print((try? await s.web.evaluateJavaScript(script)) ?? "nil") }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        if let i = try? await s.web.takeSnapshot(configuration: nil), let t = i.tiffRepresentation, let r = NSBitmapImageRep(data: t) { try? r.representation(using: .png, properties: [:])?.write(to: url) }
+    }
     private static func save(_ v: some View, _ url: URL) {
         let h = NSHostingView(rootView: v)
         h.frame = NSRect(origin: .zero, size: h.fittingSize)

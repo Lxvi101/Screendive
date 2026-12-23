@@ -62,8 +62,30 @@ public final class Recognizer: @unchecked Sendable {
         _ = try? await transcribe([Float](repeating: 0.0001, count: 16_000))   // first run compiles for the Neural Engine
     }
 
+    /// The first answer wins.
+    private final class First: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<String, Error>?
+        init(_ c: CheckedContinuation<String, Error>) { waiting = c }
+        func answer(_ r: Result<String, Error>) { let c = lock.withLock { defer { waiting = nil }; return waiting }; c?.resume(with: r) }
+    }
+
     /// `language` nil lets the model decide between the languages it knows.
+    /// When memory is short, Core ML can hang for most of a minute while it rebuilds a model. A second try usually gets through.
     public func transcribe(_ samples: [Float], language: String? = nil) async throws -> String {
+        try await withCheckedThrowingContinuation { c in
+            let first = First(c)
+            let main = Task { do { first.answer(.success(try await self.once(samples, language))) } catch { first.answer(.failure(error)) } }
+            let spare = Task {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                if let t = try? await self.once(samples, language) { first.answer(.success(t)) }
+            }
+            Task { _ = await main.value; spare.cancel() }
+            Task { try? await Task.sleep(nanoseconds: 15_000_000_000); first.answer(.failure(ToolError("The voice model doesn't answer. Your Mac may be short of memory."))) }
+        }
+    }
+
+    private func once(_ samples: [Float], _ language: String?) async throws -> String {
         // Very short clips recognize better with a little silence around them.
         let pad = [Float](repeating: 0, count: 3_200)
         let r = try await pipeline.transcribe(audio: pad + samples + pad, models: models,

@@ -4,7 +4,8 @@ public struct ModelConfig: Sendable {
     public var url = URL(string: "https://api.fireworks.ai/inference/v1/chat/completions")!
     public var model = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
     public var key = ""
-    public var effort = "none"
+    /// Thinking briefly before acting costs about 0.3 s and avoids most rash choices.
+    public var effort = "low"
     public init() {}
 
     /// The key lives in a file only this Mac account can read.
@@ -27,6 +28,7 @@ struct ToolCall { var id = "", name = "", args = "" }
 
 enum StreamEvent {
     case text(String)
+    case thought(String)
     case call(index: Int, id: String?, name: String?, args: String)
     case usage(input: Int, cached: Int, output: Int)
 }
@@ -63,12 +65,41 @@ final class ModelClient: @unchecked Sendable {
         session.dataTask(with: r).resume()
     }
 
-    func stream(_ config: ModelConfig, body: [String: Any]) -> Flight {
+    /// How much the model leans towards the first of two one-word answers, from 0 to 1. Nil if there's no answer in time.
+    /// Most answers take 0.35 s, some 0.9. Asked twice at once, a slow one rarely matters, and the question is tiny.
+    func weigh(_ config: ModelConfig, _ system: String, _ user: String, _ yes: String, _ no: String) async -> Double? {
+        await withTaskGroup(of: Double?.self) { g in
+            for _ in 0..<2 { g.addTask { await self.weighOnce(config, system, user, yes, no) } }
+            for await a in g { if let a { g.cancelAll(); return a } }
+            return nil
+        }
+    }
+
+    private func weighOnce(_ config: ModelConfig, _ system: String, _ user: String, _ yes: String, _ no: String) async -> Double? {
+        let body: [String: Any] = ["model": config.model, "max_tokens": 2, "temperature": 0, "reasoning_effort": "none", "logprobs": true, "top_logprobs": 5,
+                                   "messages": [["role": "system", "content": system], ["role": "user", "content": user]]]
+        var r = URLRequest(url: config.url, timeoutInterval: 3)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (d, _) = try? await session.data(for: r), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let c = (o["choices"] as? [[String: Any]])?.first, let l = c["logprobs"] as? [String: Any],
+              let top = (l["content"] as? [[String: Any]])?.first?["top_logprobs"] as? [[String: Any]] else { return nil }
+        var a = 0.0, b = 0.0
+        for t in top {
+            guard let word = (t["token"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased(), !word.isEmpty, let p = t["logprob"] as? Double else { continue }
+            if yes.hasPrefix(word) { a += exp(p) } else if no.hasPrefix(word) { b += exp(p) }
+        }
+        return a + b > 0 ? a / (a + b) : nil
+    }
+
+    func stream(_ config: ModelConfig, body: [String: Any], effort: String? = nil) -> Flight {
         var body = body
         body["model"] = config.model
         body["stream"] = true
         body["stream_options"] = ["include_usage": true]
-        body["reasoning_effort"] = config.effort
+        body["reasoning_effort"] = effort ?? config.effort
         body["temperature"] = 0
         var r = URLRequest(url: config.url)
         r.httpMethod = "POST"
@@ -100,6 +131,7 @@ final class ModelClient: @unchecked Sendable {
                                              output: u["completion_tokens"] as? Int ?? 0))
                         }
                         guard let delta = (o["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { continue }
+                        if let t = delta["reasoning_content"] as? String, !t.isEmpty { out.yield(.thought(t)) }
                         if let t = delta["content"] as? String, !t.isEmpty { out.yield(.text(t)) }
                         for c in delta["tool_calls"] as? [[String: Any]] ?? [] {
                             let f = c["function"] as? [String: Any]
