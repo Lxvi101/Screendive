@@ -92,12 +92,12 @@ Measured in December 2026 on an M1 Pro, about 180 ms from Fireworks.
 
 | | |
 |---|---|
-| End of speech to first click, app already open | 0.4–0.5 s |
-| End of speech to checked answer, `144 ÷ 6` in Calculator | 1.2 s |
+| End of speech to first click | 0.4–0.5 s, about 1.1 s if it opens the app first |
+| End of speech to checked answer, `144 ÷ 6` in Calculator | 1.2–2.5 s |
 | Word errors, clean English / German speech | 3.6% / 3.7% |
 | Word errors, difficult English recordings | 15.4% |
 
-The first two come from a computer voice played through the real listening code, two requests each. The speech scores come from 60 recordings per set. [bench](bench) has the details.
+The first two come from a computer voice played through the real listening code, six requests in Calculator. The speech scores come from 60 recordings per set. [bench](bench) has the details.
 
 ## Limits
 
